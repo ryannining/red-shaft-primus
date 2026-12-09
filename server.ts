@@ -308,7 +308,7 @@ async function startServer() {
 
       const baseUserPrompt = [
         `Target Category: "${category}", Target Rig Kind: "${rigKind}" (${rigSpec.labelEn} — ${rigSpec.examplesEn}).`,
-        `Schema: "mars-poly-v3", world meters, bounds: ${std.gridBounds}.`,
+        `Schema: "mars-poly-v4", world meters, bounds: ${std.gridBounds}. Per-primitive "shading": "smooth" (bodies/limbs/heads/tubes/lathe) atau "flat" (boxes/planks/roofs/crates/crystals). Selalu overlap sendi 0.01-0.03m (upperArm<->forearm, thigh<->shin) — engine auto-blends normals lintas sendi smooth. Setiap primitif WAJIB color + topColor + botColor. 20..42 primitif per karakter.`,
         'STYLE: Clean Blender-grade untextured medium-low-poly Gouraud-shaded 3D mesh (ZERO textures, ZERO voxel cubes!).',
         'Use the full sculptor toolkit: "tube", "extrude", "beveledBox", "lathe", "ellipsoid", "cylinder", "taperedBox", "cone", "box", "frond". Provide 3-point Gouraud gradients (topColor, color, botColor) on EVERY primitive.',
         rigChecklist,
@@ -319,7 +319,7 @@ async function startServer() {
         promptText
           ? `User Design Brief: ${promptText}`
           : 'Recreate the attached reference image faithfully as a complete sculpted untextured low-poly Gouraud 3D asset.',
-        'Return ONLY the single valid JSON object matching the mars-poly-v3 format from the system instructions.',
+        'Return ONLY the single valid JSON object matching the mars-poly-v4 format from the system instructions.',
       ]
         .filter(Boolean)
         .join('\n');
@@ -344,7 +344,7 @@ async function startServer() {
           const parsed0 = parseJsonFromGemini(reply);
           const validated0 = validateAndNormalizeBlueprint({
             ...(parsed0 && typeof parsed0 === 'object' ? (parsed0 as Record<string, unknown>) : {}),
-            schemaVersion: 'mars-poly-v3',
+            schemaVersion: 'mars-poly-v4',
             category,
             rigKind,
             voxelScale: 1.0,
@@ -394,7 +394,7 @@ async function startServer() {
         if (imagePart) parts.push(imagePart);
         parts.push({
           text: extraFeedback
-            ? `${baseUserPrompt}\n\nCORRECTION REQUIRED FROM PREVIOUS ATTEMPT: ${extraFeedback}\nYou MUST output a complete, richly detailed mars-poly-v3 JSON model with rigKind "${rigKind}" and proper bone parts now.`
+            ? `${baseUserPrompt}\n\nCORRECTION REQUIRED FROM PREVIOUS ATTEMPT: ${extraFeedback}\nYou MUST output a complete, richly detailed mars-poly-v4 JSON model with rigKind "${rigKind}" and proper bone parts now.`
             : baseUserPrompt,
         });
 

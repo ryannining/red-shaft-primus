@@ -29,6 +29,9 @@ import {
   createRigGouraudMaterials,
   shadeHex,
 } from './gouraudPolyEngine';
+import { applyV3NormalPostProcess, type V3NormalMeshEntry } from './v3NormalPostProcess';
+import { buildMarsPrimitiveGeometry } from './gouraudPrimitives';
+import type { MarsPrimitive } from './marsPolyV3';
 import type {
   GameObjectMeta,
   MicroVoxelRig,
@@ -74,6 +77,8 @@ export type PolyPrimitiveKind =
 
 export interface VoxelPrimitive {
   kind: PolyPrimitiveKind;
+  /** V4: permukaan faceted (flat) vs organik halus (smooth) — mengontrol post-process normal */
+  shading?: 'smooth' | 'flat';
   /** Target skeletal bone for animated character rigs (ignored on non-character objects) */
   part?: HumanoidPartName;
   /** For box (legacy integer or meter bounds) & cone/cylinder endpoints */
@@ -155,7 +160,7 @@ export interface VoxelPrimitive {
 export type PolyPrimitive = VoxelPrimitive;
 
 export interface CustomVoxelBlueprint {
-  schemaVersion: 'mars-poly-v3' | 'mars-poly-v2' | 'mars-voxel-v1';
+  schemaVersion: 'mars-poly-v4' | 'mars-poly-v3' | 'mars-poly-v2' | 'mars-voxel-v1';
   id: string;
   category: ObjectCategory;
   /** Peran karakter (category character): hero | enemy | npc */
@@ -508,6 +513,8 @@ export function validateAndNormalizeBlueprint(
     Number(raw.voxelScale) < 0.45;
   const schemaVersion: CustomVoxelBlueprint['schemaVersion'] = isLegacyVoxel
     ? 'mars-voxel-v1'
+    : raw.schemaVersion === 'mars-poly-v4'
+    ? 'mars-poly-v4'
     : raw.schemaVersion === 'mars-poly-v3'
     ? 'mars-poly-v3'
     : 'mars-poly-v2';
@@ -692,7 +699,8 @@ export function validateAndNormalizeBlueprint(
       ? 'bird_ground'
       : inferRigKind(category, hintStr));
 
-  const primitives: VoxelPrimitive[] = rawPrimitives.slice(0, 180).map((p) => {
+  const rawPrimitiveInputs = rawPrimitives.slice(0, 180);
+  const primitives: VoxelPrimitive[] = rawPrimitiveInputs.map((p) => {
     const obj = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>;
     const rawKind = typeof obj.kind === 'string' ? obj.kind.trim() : '';
     const lk = rawKind.toLowerCase().replace(/[\s_-]+/g, '');
@@ -1036,7 +1044,14 @@ export function validateAndNormalizeBlueprint(
       y1: clampNum(obj.y1, -1, maxY, isLegacyVoxel ? 4 : 0.3),
       z1: clampNum(obj.z1, -coordBound, coordBound, isLegacyVoxel ? 2 : 0.15),
     };
-  });
+
+  // V4: flag shading per primitif (smooth/flat) dipertahankan untuk post-process
+  rawPrimitiveInputs.forEach((p, i) => {
+    const sh = (p as Record<string, unknown>).shading;
+    if ((sh === 'flat' || sh === 'smooth') && primitives[i]) {
+      primitives[i].shading = sh as 'smooth' | 'flat';
+    }
+  });  });
 
   const voxels: CustomVoxelBlueprint['voxels'] = [];
   if (isLegacyVoxel) {
@@ -1597,69 +1612,90 @@ export function buildCustomMicroVoxelRig(bp: CustomVoxelBlueprint): MicroVoxelRi
   };
 
   let totalTris = 0;
+  const v4VertexColorMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  disposables.push(v4VertexColorMat);
+  fadeMats.push(v4VertexColorMat);
 
-  // ================= JOINT NORMAL BLEND =================
-  // Siku/sendi tampak "gosong" karena tiap primitif membawa normal flat-nya
-  // sendiri — di pertemuan dua bagian, perbedaan normal menghasilkan kontras
-  // gelap/terang yang jomplang. Solusi: vertex di radius sendi diberi normal
-  // RADIAL (menjauh dari pivot, seperti bola sendi) yang di-blend dengan
-  // normal aslinya → shading membulat & menyambung mulus antar bagian.
-  const meshesByGroup = new Map<THREE.Group, THREE.Mesh[]>();
-  const jointSpecs: { group: THREE.Group; joints: [number, number, number][]; strength: number }[] = [];
-  const recordPartMeshes = (target: THREE.Group, built: { meshes: THREE.Mesh[] }): void => {
-    let arr = meshesByGroup.get(target);
-    if (!arr) {
-      arr = [];
-      meshesByGroup.set(target, arr);
-    }
-    built.meshes.forEach((m) => arr.push(m));
-  };
-
-  const applyJointNormalBlend = (
-    mesh: THREE.Mesh,
-    joints: [number, number, number][],
-    radius: number,
-    strength: number
+  // ================= JOINT NORMAL BLEND (DustForge two-stage) =================
+  // Vertex dekat sendi di-weld normal-nya lintas part (spatial hash O(N)),
+  // dijaga: threshold sudut (sudut 90° tetap tajam), pencocokan warna material
+  // (belt/armor tidak menyatu), flat-cap protection, hard-edge preservation.
+  const meshesByGroup = new Map<
+    THREE.Group,
+    { meshes: THREE.Mesh[]; boneName: string; pivot: [number, number, number]; emissiveMeshes: Set<THREE.Mesh> }
+  >();
+  const recordPartMeshes = (
+    target: THREE.Group,
+    built: { meshes: THREE.Mesh[] },
+    boneName: string,
+    pivot: [number, number, number]
   ): void => {
-    const geo = mesh.geometry as THREE.BufferGeometry;
-    const pos = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
-    const nor = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
-    if (!pos || !nor) return;
-    for (let i = 0; i < pos.count; i++) {
-      const vx = pos.getX(i);
-      const vy = pos.getY(i);
-      const vz = pos.getZ(i);
-      let bx = nor.getX(i);
-      let by = nor.getY(i);
-      let bz = nor.getZ(i);
-      let blended = false;
-      for (const [jx, jy, jz] of joints) {
-        const dx = vx - jx;
-        const dy = vy - jy;
-        const dz = vz - jz;
-        const dist = Math.hypot(dx, dy, dz);
-        if (dist > radius || dist < 1e-5) continue;
-        const w = strength * (1 - dist / radius);
-        bx = bx * (1 - w) + (dx / dist) * w;
-        by = by * (1 - w) + (dy / dist) * w;
-        bz = bz * (1 - w) + (dz / dist) * w;
-        blended = true;
-      }
-      if (!blended) continue;
-      const len = Math.hypot(bx, by, bz) || 1;
-      nor.setXYZ(i, bx / len, by / len, bz / len);
+    let rec = meshesByGroup.get(target);
+    if (!rec) {
+      rec = { meshes: [], boneName, pivot, emissiveMeshes: new Set<THREE.Mesh>() };
+      meshesByGroup.set(target, rec);
     }
-    nor.needsUpdate = true;
+    built.meshes.forEach((m) => rec.meshes.push(m));
+  };
+  const recordEmissiveMesh = (target: THREE.Group, mesh: THREE.Mesh): void => {
+    const rec = meshesByGroup.get(target);
+    if (rec) rec.emissiveMeshes.add(mesh);
   };
 
-  const partBoundingRadius = (group: THREE.Group): number => {
-    let r = 0.01;
-    for (const m of meshesByGroup.get(group) ?? []) {
-      const g = m.geometry;
-      if (!g.boundingSphere) g.computeBoundingSphere();
-      if (g.boundingSphere) r = Math.max(r, g.boundingSphere.radius);
+  const BONE_PARENT_MAP = new Map<string, string | null>([
+    ['pelvis', null],
+    ['torso', 'pelvis'],
+    ['head', 'torso'],
+    ['tail', 'pelvis'],
+    ['leftUpperArm', 'torso'],
+    ['leftForearm', 'leftUpperArm'],
+    ['leftHand', 'leftForearm'],
+    ['rightUpperArm', 'torso'],
+    ['rightForearm', 'rightUpperArm'],
+    ['rightHand', 'rightForearm'],
+    ['leftThigh', 'pelvis'],
+    ['leftShin', 'leftThigh'],
+    ['leftFoot', 'leftShin'],
+    ['rightThigh', 'pelvis'],
+    ['rightShin', 'rightThigh'],
+    ['rightFoot', 'rightShin'],
+  ]);
+
+  const applyDustForgeNormalBlend = (unit: number): void => {
+    if (meshesByGroup.size === 0) return;
+    // 1. Alihkan semua geometry ke MODEL SPACE (pivot-local + offset pivot).
+    for (const [, rec] of meshesByGroup) {
+      for (const m of rec.meshes) {
+        m.geometry.translate(rec.pivot[0] * unit, rec.pivot[1] * unit, rec.pivot[2] * unit);
+      }
     }
-    return r;
+    // 2. Kumpulkan entry untuk post-process.
+    const entries: V3NormalMeshEntry[] = [];
+    for (const [, rec] of meshesByGroup) {
+      for (const m of rec.meshes) {
+        const mat = m.material as THREE.MeshLambertMaterial;
+        entries.push({
+          geometry: m.geometry,
+          boneName: rec.boneName,
+          baseColor: mat?.color ? mat.color.clone() : new THREE.Color(0.5, 0.5, 0.5),
+          isEmissive: rec.emissiveMeshes.has(m),
+        });
+      }
+    }
+    // 3. Two-stage post-process (joint weld + generic blend, guarded).
+    applyV3NormalPostProcess(entries, {
+      jointRadius: isLegacy ? 2.6 : 0.05,
+      genericRadius: isLegacy ? 1.6 : 0.034,
+      minNormalDot: 0.32,
+      strength: 1.7,
+      boneParentMap: BONE_PARENT_MAP,
+    });
+    // 4. Kembalikan ke pivot-local space.
+    for (const [, rec] of meshesByGroup) {
+      for (const m of rec.meshes) {
+        m.geometry.translate(-rec.pivot[0] * unit, -rec.pivot[1] * unit, -rec.pivot[2] * unit);
+      }
+    }
   };
 
   /** Mounts a set of primitives into target group at world pivot, preserving per-channel emissiveAnim materials! */
@@ -1673,7 +1709,31 @@ export function buildCustomMicroVoxelRig(bp: CustomVoxelBlueprint): MicroVoxelRi
     const standardPrims = subset.filter((p) => !p.emissiveAnim);
     const animatedPrims = subset.filter((p) => Boolean(p.emissiveAnim));
 
-    if (standardPrims.length > 0 || (isLegacy && voxelsSubset && voxelsSubset.length > 0)) {
+    // V4 PATH: primitif sculpted (ellipsoid/lathe/tube/beveledBox/taperedBox/
+    // cone/cylinder) memakai buildMarsPrimitiveGeometry — gouraud gradient
+    // ter-bake ke vertex colors + shading smooth/flat dipertahankan.
+    let v4Handled = false;
+    if (!isLegacy && bp.schemaVersion === 'mars-poly-v4' && standardPrims.length > 0) {
+      for (const prim of standardPrims) {
+        try {
+          const geo = buildMarsPrimitiveGeometry(prim as unknown as MarsPrimitive, unit);
+          geo.translate(-pivot[0] * unit, -pivot[1] * unit, -pivot[2] * unit);
+          const triCount = Math.ceil((geo.index ? geo.index.count : geo.getAttribute('position').count) / 3);
+          const mesh = new THREE.Mesh(geo, v4VertexColorMat);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          totalTris += triCount;
+          disposables.push(geo);
+          target.add(mesh);
+          recordPartMeshes(target, { meshes: [mesh] }, partFilterForLegacy ?? 'torso', pivot);
+          v4Handled = true;
+        } catch {
+          /* primitif invalid — lewati */
+        }
+      }
+    }
+
+    if (!v4Handled && (standardPrims.length > 0 || (isLegacy && voxelsSubset && voxelsSubset.length > 0))) {
       const builder = new PolyMeshBuilder();
       appendBlueprintPrimitivesToBuilder(
         builder,
@@ -1689,7 +1749,7 @@ export function buildCustomMicroVoxelRig(bp: CustomVoxelBlueprint): MicroVoxelRi
         totalTris += built.triangleCount;
         built.meshes.forEach((m) => disposables.push(m.geometry));
         target.add(built.group);
-        recordPartMeshes(target, built);
+        recordPartMeshes(target, built, partFilterForLegacy ?? 'torso', pivot);
       }
     }
 
@@ -1716,7 +1776,7 @@ export function buildCustomMicroVoxelRig(bp: CustomVoxelBlueprint): MicroVoxelRi
           totalTris += built.triangleCount;
           built.meshes.forEach((m) => disposables.push(m.geometry));
           target.add(built.group);
-          recordPartMeshes(target, built);
+          built.meshes.forEach((m) => recordEmissiveMesh(target, m));
         }
       });
     }
@@ -1855,25 +1915,8 @@ export function buildCustomMicroVoxelRig(bp: CustomVoxelBlueprint): MicroVoxelRi
     mountPart('leftLeg', leftThigh, [-hipX, pelvisY, 0]);
     mountPart('rightLeg', rightThigh, [hipX, pelvisY, 0]);
 
-    // Joint normal blend spec — sendi per part (koordinat lokal part).
-    jointSpecs.push(
-      { group: torso, joints: [[0, 0, 0], head.position.toArray() as [number, number, number], leftUpperArm.position.toArray() as [number, number, number], rightUpperArm.position.toArray() as [number, number, number], tail.position.toArray() as [number, number, number]], strength: 0.55 },
-      { group: head, joints: [[0, 0, 0]], strength: 0.55 },
-      { group: tail, joints: [[0, 0, 0]], strength: 0.6 },
-      { group: leftUpperArm, joints: [[0, 0, 0], leftForearm.position.toArray() as [number, number, number]], strength: 0.7 },
-      { group: rightUpperArm, joints: [[0, 0, 0], rightForearm.position.toArray() as [number, number, number]], strength: 0.7 },
-      { group: leftForearm, joints: [[0, 0, 0], leftHand.position.toArray() as [number, number, number]], strength: 0.7 },
-      { group: rightForearm, joints: [[0, 0, 0], rightHand.position.toArray() as [number, number, number]], strength: 0.7 },
-      { group: leftHand, joints: [[0, 0, 0]], strength: 0.6 },
-      { group: rightHand, joints: [[0, 0, 0]], strength: 0.6 },
-      { group: pelvis, joints: [[0, 0, 0], leftThigh.position.toArray() as [number, number, number], rightThigh.position.toArray() as [number, number, number]], strength: 0.6 },
-      { group: leftThigh, joints: [[0, 0, 0], leftShin.position.toArray() as [number, number, number]], strength: 0.7 },
-      { group: rightThigh, joints: [[0, 0, 0], rightShin.position.toArray() as [number, number, number]], strength: 0.7 },
-      { group: leftShin, joints: [[0, 0, 0], leftFoot.position.toArray() as [number, number, number]], strength: 0.7 },
-      { group: rightShin, joints: [[0, 0, 0], rightFoot.position.toArray() as [number, number, number]], strength: 0.7 },
-      { group: leftFoot, joints: [[0, 0, 0]], strength: 0.6 },
-      { group: rightFoot, joints: [[0, 0, 0]], strength: 0.6 },
-    );
+    // ===== DUSTFORGE TWO-STAGE JOINT NORMAL BLEND =====
+    applyDustForgeNormalBlend(unit);
 
     const weaponMount = new THREE.Group();
     if (uses15BoneRig) {
@@ -1915,36 +1958,6 @@ export function buildCustomMicroVoxelRig(bp: CustomVoxelBlueprint): MicroVoxelRi
       tail,
     };
 
-    // ===== APPLY JOINT NORMAL BLEND (deepest part dulu, lalu generic origin) =====
-    const processedMeshes = new Set<THREE.Mesh>();
-    for (const spec of jointSpecs) {
-      const radius = 0.42 * partBoundingRadius(spec.group);
-      for (const mesh of meshesByGroup.get(spec.group) ?? []) {
-        if (processedMeshes.has(mesh)) continue;
-        processedMeshes.add(mesh);
-        applyJointNormalBlend(mesh, spec.joints, radius, spec.strength);
-      }
-    }
-    // Generic rig (quadruped/reptile/serpent/bird/insect/vegetation): blend di
-    // pivot masing-masing part (origin lokal).
-    for (const [group, meshes] of meshesByGroup) {
-      const radius = 0.4 * partBoundingRadius(group);
-      for (const mesh of meshes) {
-        if (processedMeshes.has(mesh)) continue;
-        processedMeshes.add(mesh);
-        applyJointNormalBlend(mesh, [[0, 0, 0]], radius, 0.55);
-      }
-    }
-
-    // Generic rig (quadruped/reptile/serpent/bird/insect/vegetation): blend di
-    for (const [group, meshes] of meshesByGroup) {
-      const radius = 0.4 * partBoundingRadius(group);
-      for (const mesh of meshes) {
-        if (processedMeshes.has(mesh)) continue;
-        processedMeshes.add(mesh);
-        applyJointNormalBlend(mesh, [[0, 0, 0]], radius, 0.55);
-      }
-    }
     return {
       id: bp.id,
       group: root,
