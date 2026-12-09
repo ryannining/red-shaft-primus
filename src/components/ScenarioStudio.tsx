@@ -533,7 +533,16 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
           setScenario(final);
           saveScenarioDraft(final);
           // AI meregenerate peta: dunia baru dari world settings + placements.
+          // REVISI TIDAK MERESET PEKERJAAN PEMAIN: bila terrain dasar sama
+          // (ecosystem + preset), sungai/pond yang digambar, brush ketinggian,
+          // level laut & ukuran peta DIPERTAHANKAN dari peta sebelumnya — hanya
+          // placements & konten skenario yang diperbarui.
           if (final.world) {
+            const prevMap = studioMap;
+            const sameTerrain =
+              scenario?.world?.ecosystem === final.world.ecosystem &&
+              scenario?.world?.terrainPreset === final.world.terrainPreset &&
+              scenario?.world?.seed === final.world.seed;
             const generated = generateNewPlanetMap({
               name: final.title?.id ?? final.id,
               ecosystem: final.world.ecosystem,
@@ -544,6 +553,11 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
               includeStarterBase: final.world.includeDefaultColony ?? true,
               includeStarterActors: false,
             });
+            if (sameTerrain) {
+              generated.waterBodies = prevMap.waterBodies;
+              generated.heightOverrides = prevMap.heightOverrides;
+              if (prevMap.seaLevel != null) generated.seaLevel = prevMap.seaLevel;
+            }
             const themedMap = applyPlacementsToMap(final, generated);
             savePreviewMap(themedMap);
             basePlacedRef.current = new Map(
