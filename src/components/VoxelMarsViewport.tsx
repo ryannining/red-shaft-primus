@@ -379,6 +379,9 @@ export const VoxelMarsViewport: React.FC<VoxelMarsViewportProps> = ({
     !ACTIVE_SCENARIO || (ACTIVE_SCENARIO.world?.ecosystem ?? 'mars') === 'mars';
   // Indikator 💬 melayang di NPC interaktif (di-bob + disembunyikan saat battle).
   const chatIndicatorSpritesRef = useRef<{ sprite: THREE.Sprite; baseY: number; phase: number }[]>([]);
+  // Anti-stuck: jalan tertahan tebing tinggi ≥1.2 dtk → panjat dibuka 1.5 dtk.
+  const climbEscapeRef = useRef<number>(0);
+  const stuckTimeRef = useRef<number>(0);
   // Launch campaign (/launch?campaign=...) = mode main murni: tanpa fast travel
   // & tombol dev. Preview studio/dev: quick-nav dari zona skenario (AI).
   const isLaunchedCampaign = getCampaignBoot() !== null;
@@ -6020,8 +6023,18 @@ export const VoxelMarsViewport: React.FC<VoxelMarsViewportProps> = ({
       const gx = Math.round(nx);
       const gz = Math.round(nz);
       const nextTile = sampleWorldTile(gx, gz);
-      if (!nextTile.walkable) return false;
       const curTile = sampleWorldTile(Math.round(fromX), Math.round(fromZ));
+      if (!nextTile.walkable) {
+        // ESCAPE: berdiri di tile terjebak → boleh melangkah keluar ke mana pun
+        // yang bukan air dalam (hutan rapat/tebing tidak lagi mengurung).
+        if (!curTile.walkable && !(nextTile.waterInfo && nextTile.waterInfo.depthSteps > 0.65)) {
+          return true;
+        }
+        return false;
+      }
+      // ESCAPE TIMING: input jalan aktif tapi tidak berpindah ≥ 1.2 detik →
+      // mode panjat sementara (1.5 detik): tinggi diabaikan, walkable tetap.
+      if (climbEscapeRef.current > performance.now()) return true;
       return Math.abs(nextTile.height - curTile.height) <= 2;
     };
 
@@ -6422,11 +6435,23 @@ export const VoxelMarsViewport: React.FC<VoxelMarsViewportProps> = ({
             const candX = playerActor.x + moveX * speed;
             const candZ = playerActor.z + moveZ * speed;
 
+            const beforeX = playerActor.x;
+            const beforeZ = playerActor.z;
             if (buildModeRef.current || canStepTo(candX, playerActor.z, playerActor.x, playerActor.z)) {
               playerActor.x = candX;
             }
             if (buildModeRef.current || canStepTo(playerActor.x, candZ, playerActor.x, playerActor.z)) {
               playerActor.z = candZ;
+            }
+            const inputActive = inForward !== 0 || inRight !== 0 || clickMoveTarget !== null;
+            if (inputActive && Math.hypot(playerActor.x - beforeX, playerActor.z - beforeZ) < 0.005) {
+              stuckTimeRef.current += dt;
+              if (stuckTimeRef.current > 1.2) {
+                climbEscapeRef.current = performance.now() + 1500;
+                stuckTimeRef.current = 0;
+              }
+            } else {
+              stuckTimeRef.current = 0;
             }
 
             playerActor.facingYaw = Math.atan2(moveX, moveZ);
@@ -7318,7 +7343,28 @@ export const VoxelMarsViewport: React.FC<VoxelMarsViewportProps> = ({
     setCaveModeBridgeRef.current?.(null);
     targetPanOffsetRef.current = { x: 0, z: 0 };
     setIsCameraPanned(false);
-    teleportQueueRef.current = { x, z };
+    // SNAP KE WALKABLE: pusat zona bisa berada di lereng curam/air/hutan rapat —
+    // teleport mentahan di sana membuat pemain terjebak. Geser tujuan ke tile
+    // walkable terdekat (spiral sampai radius 12).
+    let tx = Math.round(x);
+    let tz = Math.round(z);
+    if (!sampleWorldTile(tx, tz).walkable) {
+      search: for (let r = 1; r <= 12; r++) {
+        for (let dz = -r; dz <= r; dz++) {
+          for (let dx = -r; dx <= r; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+            const gx = tx + dx;
+            const gz = tz + dz;
+            if (sampleWorldTile(gx, gz).walkable) {
+              tx = gx;
+              tz = gz;
+              break search;
+            }
+          }
+        }
+      }
+    }
+    teleportQueueRef.current = { x: tx, z: tz };
     setCurrentBiome(biome === 'cave' ? 'dunes' : biome);
   };
 
