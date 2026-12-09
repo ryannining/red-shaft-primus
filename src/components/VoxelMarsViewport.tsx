@@ -162,6 +162,7 @@ import {
 import { ACTIVE_SCENARIO, applyPlacementsToMap, getScenarioUiTheme } from '../engine/scenarioPack';
 import { isStudioPreview } from '../scenarios/loader';
 import { listThemePacks } from '../engine/themePacks';
+import { loadPreviewMap } from '../engine/scenarioDraft';
 import {
   DEFAULT_WORLD_MAP,
   ROAD_TYPE_META,
@@ -378,6 +379,18 @@ export const VoxelMarsViewport: React.FC<VoxelMarsViewportProps> = ({
       saveWorldMapToLibrary(campaignMap);
       setActiveMapId(campaignMap.id!);
       return campaignMap;
+    }
+    // STUDIO PREVIEW: peta hasil editing 2D dari studio (sungai/jalan/placed/
+    // height/skala) — dipush studio tiap edit, jadi "Uji di 2.5D" selalu
+    // menampilkan polesan terakhir. Spawn tetap dari skenario.
+    if (isStudioPreview()) {
+      const previewMap = loadPreviewMap();
+      if (previewMap) {
+        previewMap.id = `map_preview_${Date.now().toString(36)}`;
+        if (ACTIVE_SCENARIO?.spawn) previewMap.spawnPoint = { ...ACTIVE_SCENARIO.spawn };
+        console.info('[Scenario] Preview memakai peta editing 2D dari studio.');
+        return previewMap;
+      }
     }
     // Permainan baru + paket skenario mendefinisikan dunia → bangun dunia dari
     // paket (planet/seed/preset) alih-alih memuat peta terakhir dari library.

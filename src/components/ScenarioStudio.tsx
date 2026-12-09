@@ -21,7 +21,7 @@ import type { PlacedWorldObject } from '../engine/roadNetwork';
 import type { PlacementEdit } from '../engine/scenarioPack';
 import { OBJECT_DATABASE } from '../engine/voxelObjectCatalog';
 import { derivePlacementsFromScenario } from '../engine/scenarioPack';
-import { clearScenarioDraft, loadScenarioDraft, saveScenarioDraft } from '../engine/scenarioDraft';
+import { clearScenarioDraft, loadScenarioDraft, saveScenarioDraft, savePreviewMap } from '../engine/scenarioDraft';
 import { extractScenarioJson, extractThemeListJson, stripJsonBlocks } from '../utils/scenarioChat';
 import { ThemePackModal } from './ThemePackModal';
 import { getThemePack, saveThemePack, ThemePack, ThemeAssetJob, listThemePacks, moveObjectBetweenPacks } from '../engine/themePacks';
@@ -91,6 +91,7 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
         includeStarterActors: false,
       });
       const withPlacements = applyPlacementsToMap(scenario, generated);
+      savePreviewMap(withPlacements);
       basePlacedRef.current = new Map(
         (withPlacements.placedObjects ?? []).map((p) => [
           p.id,
@@ -233,7 +234,10 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
         const res = await fetch(`/api/campaign/get?name=${encodeURIComponent(scenario.id)}`);
         if (!res.ok || !alive) return;
         const data = (await res.json()) as { map?: WorldMapData | null };
-        if (alive && data.map) setStudioMap(data.map);
+        if (alive && data.map) {
+          setStudioMap(data.map);
+          savePreviewMap(data.map);
+        }
       } catch {
         /* offline / belum ada — pakai default */
       }
@@ -304,6 +308,11 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
 
   // DIFF polesan pemain → scenario.placementEdits (dipakai saat scatter ulang
   // oleh preview & launch — editan skala/rotasi/yOffset tidak hilang lagi).
+  // Dorong peta terakhir ke preview (dibaca saat iframe boot).
+  const pushPreviewMap = (map: WorldMapData): void => {
+    savePreviewMap(map);
+  };
+
   const syncPlacementEdits = (nextMap: WorldMapData): void => {
     setScenario((prev) => {
       if (!prev) return prev;
@@ -377,6 +386,7 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
           includeStarterActors: false,
         })
     );
+    savePreviewMap(regenerated);
     basePlacedRef.current = new Map(
       (regenerated.placedObjects ?? []).map((p) => [
         p.id,
@@ -535,6 +545,7 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
               includeStarterActors: false,
             });
             const themedMap = applyPlacementsToMap(final, generated);
+            savePreviewMap(themedMap);
             basePlacedRef.current = new Map(
               (themedMap.placedObjects ?? []).map((p) => [
                 p.id,
@@ -940,6 +951,7 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
                   setStudioMap((prev) => {
                     const next = updater(prev);
                     syncPlacementEdits(next);
+                    savePreviewMap(next);
                     return next;
                   });
                 }}
@@ -961,6 +973,7 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
                   /* kamera editor internal */
                 }}
                 onTestIn3D={() => {
+                  setPreviewKey((k) => k + 1);
                   setRightTab('preview');
                 }}
               />

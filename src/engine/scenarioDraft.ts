@@ -44,3 +44,29 @@ export function clearScenarioDraft(): void {
     /* ignore */
   }
 }
+
+// =========================================================================
+// PREVIEW MAP — peta hasil editing 2D (sungai/jalan/placed/height) dari
+// studio → preview. Studio menulis, preview membaca saat boot. Tanpa ini
+// preview meng-generate ulang dunia dan polesan 2D tidak terlihat.
+// =========================================================================
+const PREVIEW_MAP_KEY = 'primus.scenario.preview_map.v1';
+import { WorldMapData as WorldMapDataType } from './roadNetwork';
+
+export function savePreviewMap(map: WorldMapDataType): void {
+  try {
+    window.localStorage.setItem(PREVIEW_MAP_KEY, JSON.stringify(map));
+  } catch (err) {
+    console.warn('[ScenarioDraft] Gagal menyimpan preview map:', err);
+  }
+}
+
+export function loadPreviewMap(): WorldMapDataType | null {
+  try {
+    const raw = window.localStorage.getItem(PREVIEW_MAP_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as WorldMapDataType;
+  } catch {
+    return null;
+  }
+}
