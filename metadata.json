@@ -1,0 +1,8 @@
+{
+  "name": "Primus V2",
+  "description": "Change model to low poly non texture",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
