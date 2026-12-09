@@ -65,6 +65,8 @@ export interface InteractiveProp {
   labelEn: string;
   /** Untuk kind 'npc': id pohon dialog di src/data/dialogues.ts. */
   dialogueId?: string;
+  /** Untuk kind 'npc': model 3D karakter (id tema) — default fallback Mars. */
+  objectId?: string;
 }
 
 export type PropObjectId =

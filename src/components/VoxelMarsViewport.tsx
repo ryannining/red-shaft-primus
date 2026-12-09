@@ -275,6 +275,40 @@ const BIOME_LABELS: Record<BiomeId, { id: string; en: string }> = {
   cave: { id: 'Gua & Tambang Mars', en: 'Mars Cave' },
 };
 
+/** Ikon bubble chat untuk NPC interaktif — canvas → sprite (billboard). */
+function makeChatBubbleSprite(): THREE.Sprite {
+  const c = document.createElement('canvas');
+  c.width = 96;
+  c.height = 76;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#F8FAFC';
+  g.strokeStyle = '#0F172A';
+  g.lineWidth = 4;
+  g.beginPath();
+  if (typeof g.roundRect === 'function') g.roundRect(8, 6, 80, 48, 12);
+  else g.rect(8, 6, 80, 48);
+  g.fill();
+  g.stroke();
+  g.beginPath();
+  g.moveTo(40, 52);
+  g.lineTo(30, 70);
+  g.lineTo(56, 52);
+  g.closePath();
+  g.fill();
+  g.fillStyle = '#0F172A';
+  for (const x of [28, 48, 68]) {
+    g.beginPath();
+    g.arc(x, 30, 6, 0, Math.PI * 2);
+    g.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(0.5, 0.4, 1);
+  return sprite;
+}
+
 function formatMarsClock(hoursFloat: number): string {
   const h = Math.floor(hoursFloat) % 24;
   const m = Math.floor((hoursFloat - Math.floor(hoursFloat)) * 60);
@@ -341,6 +375,10 @@ export const VoxelMarsViewport: React.FC<VoxelMarsViewportProps> = ({
   const [currentBiome, setCurrentBiome] = useState<BiomeId>('colony');
   // HUD theme dari skenario aktif (Mars default; tema lain menurunkan sendiri).
   const uiTheme = getScenarioUiTheme();
+  const isMarsCampaign =
+    !ACTIVE_SCENARIO || (ACTIVE_SCENARIO.world?.ecosystem ?? 'mars') === 'mars';
+  // Indikator 💬 melayang di NPC interaktif (di-bob + disembunyikan saat battle).
+  const chatIndicatorSpritesRef = useRef<{ sprite: THREE.Sprite; baseY: number; phase: number }[]>([]);
   // Launch campaign (/launch?campaign=...) = mode main murni: tanpa fast travel
   // & tombol dev. Preview studio/dev: quick-nav dari zona skenario (AI).
   const isLaunchedCampaign = getCampaignBoot() !== null;
@@ -4453,13 +4491,25 @@ export const VoxelMarsViewport: React.FC<VoxelMarsViewportProps> = ({
         obj.castShadow = true;
         obj.receiveShadow = true;
       } else if (p.kind === 'npc') {
-        // Rig humanoid dari OBJECT_DATABASE — NPC dunia terbuka (Tier B).
-        const rig = createMicroVoxelRig(
-          p.id === 'npc_supervisor' ? 'chr_trooper_blue' : 'chr_worker_vest'
-        );
+        // Rig humanoid dari OBJECT_DATABASE — model skenario (tema) dipakai.
+        const npcModelId =
+          (p as InteractiveProp & { objectId?: string }).objectId ??
+          (p.id === 'npc_supervisor' ? 'chr_trooper_blue' : 'chr_worker_vest');
+        const rig = createMicroVoxelRig(npcModelId);
         rig.group.position.set(p.x, y, p.z);
         rig.group.rotation.y = Math.PI * 0.75;
         patchRigMaterialsWithFow(rig);
+        if (p.dialogueId) {
+          // Ikon 💬 melayang — menandai NPC yang bisa diajak bicara.
+          const bubble = makeChatBubbleSprite();
+          bubble.position.set(0, 2.05, 0);
+          rig.group.add(bubble);
+          chatIndicatorSpritesRef.current.push({
+            sprite: bubble,
+            baseY: 2.05,
+            phase: (Math.random() * Math.PI * 2),
+          });
+        }
         obj = rig.group;
         npcRigs.set(p.id, rig);
       } else {
@@ -6099,6 +6149,16 @@ export const VoxelMarsViewport: React.FC<VoxelMarsViewportProps> = ({
       lastFrameMs = dt * 1000;
       const elapsed = clock.elapsedTime;
 
+      // Indikator 💬 NPC: bob halus + sembunyi saat battle.
+      const chatSprites = chatIndicatorSpritesRef.current;
+      if (chatSprites.length > 0) {
+        const vis = !battleActiveRef.current;
+        for (const ci of chatSprites) {
+          ci.sprite.visible = vis;
+          ci.sprite.position.y = ci.baseY + Math.sin(elapsed * 2.4 + ci.phase) * 0.07;
+        }
+      }
+
       // --- CUTSCENE DRIVER: majukan langkah sesuai durasi ---
       const csRt = cutsceneRuntimeRef.current;
       if (csRt && !csRt.finished) {
@@ -7275,11 +7335,13 @@ export const VoxelMarsViewport: React.FC<VoxelMarsViewportProps> = ({
       <header className="fixed top-0 left-0 right-0 z-30 h-14 bg-[#0B0D10]/95 border-b border-[#2D3643] px-4 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
           <span className="font-display font-bold text-sm md:text-base text-amber-400 whitespace-nowrap">
-            Red Shaft: Primus
+            {uiTheme.brandTitle || 'Red Shaft: Primus'}
           </span>
-          <span className="hidden sm:inline text-[10px] font-mono-tabular px-1.5 py-0.5 border border-sky-400/40 bg-sky-500/10 text-sky-300">
-            ENGINE DEV
-          </span>
+          {!isLaunchedCampaign && (
+            <span className="hidden sm:inline text-[10px] font-mono-tabular px-1.5 py-0.5 border border-sky-400/40 bg-sky-500/10 text-sky-300">
+              ENGINE DEV
+            </span>
+          )}
         </div>
 
         {/* Center DEV Tabs — horizontally scrollable on touch/narrow screens */}
@@ -7596,8 +7658,12 @@ export const VoxelMarsViewport: React.FC<VoxelMarsViewportProps> = ({
                       className={`flex items-center gap-1 ${energy <= 20 ? 'text-red-400 font-bold' : 'text-sky-300'}`}
                       title={
                         language === 'id'
-                          ? 'Energi Setelan (Wh) — terisi ulang di Relai Daya / Primus; habis = langkah menguras HP'
-                          : 'Suit Energy (Wh) — recharges at Power Relays / Primus; at 0, steps drain HP'
+                          ? isMarsCampaign
+                            ? 'Energi Setelan (Wh) — terisi ulang di Relai Daya / Primus; habis = langkah menguras HP'
+                            : 'Stamina — habis = berjalan menguras HP; pulih saat beristirahat'
+                          : isMarsCampaign
+                          ? 'Suit Energy (Wh) — recharges at Power Relays / Primus; at 0, steps drain HP'
+                          : 'Stamina — at 0, walking drains HP; recovers while resting'
                       }
                     >
                       <Zap className="w-3.5 h-3.5 inline mr-0.5" />

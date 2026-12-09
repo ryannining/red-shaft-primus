@@ -188,7 +188,7 @@ export function getScenarioUiTheme(): ResolvedUiTheme {
     planetName: t.planetName ?? (isMars ? 'Mars' : titleEn ?? eco),
     dayUnitId: t.dayUnitId ?? (isMars ? 'Sol' : 'Hari'),
     dayUnitEn: t.dayUnitEn ?? (isMars ? 'Sol' : 'Day'),
-    energyUnit: t.energyUnit ?? (isMars ? 'Wh' : 'Wh'),
+    energyUnit: t.energyUnit ?? (isMars ? 'Wh' : 'Sta'),
     scrapId: t.scrapId ?? (isMars ? 'Rongsokan' : 'Suplai'),
     scrapEn: t.scrapEn ?? (isMars ? 'Scrap' : 'Supplies'),
     locationId: t.locationId ?? ECO_LOCATION_DEFAULTS[eco].id,
@@ -522,6 +522,7 @@ export function applyScenarioPack(pack: ScenarioPack | null | undefined): void {
       labelId: n.labelId,
       labelEn: n.labelEn,
       dialogueId: n.dialogueId,
+      objectId: n.objectId,
     };
     if (idx >= 0) WORLD_PROPS[idx] = entry;
     else WORLD_PROPS.push(entry);
